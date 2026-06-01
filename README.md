@@ -2,13 +2,11 @@
 
 A Go HTTP application designed to trigger unreplayable test case scenarios during Keploy autoreplay, for verifying the unreplayable reason display on the enterprise-ui recordings page.
 
-## Repo Status
-
-This project is currently just a local folder (it is not a git repository), so it is not pushed to any remote by default.
+It also exercises the recordings-chart **two-bucket split** (🔴 *Likely app behavior change* vs 🟡 *Keploy couldn't reproduce*) by producing at least one test case in each bucket — see [Bucket mapping](#bucket-mapping-red-vs-yellow).
 
 ## How It Works
 
-The app exposes 7 API endpoints (plus `GET /healthz`) that behave differently based on the `APP_VERSION` environment variable:
+The app exposes 8 API endpoints (plus `GET /healthz`) that behave differently based on the `APP_VERSION` environment variable:
 
 - **`v1`** (default) — normal behavior used during **recording**
 - **`v2`** — altered behavior used during **replay** that triggers unreplayable tests
@@ -24,7 +22,24 @@ The app exposes 7 API endpoints (plus `GET /healthz`) that behave differently ba
 | `GET /api/report` | Non-JSON body | HTML body changes (currently passes — keploy auto-suppresses HTML diffs) |
 | `GET /api/counter` | Root-level change | Root JSON string `"hello-v1"` → `"hello-v2"` |
 | `GET /api/config` | Matched + unmatched outgoing calls | v1 calls 5 APIs (GET), v2 calls 2 same (GET) + 3 different (POST) |
+| `GET /api/enrich` | Matched outgoing call + app-side diff | identical upstream `GET /users?id=1` (matches mock); v2 drops `email` from the app's own response |
 | `GET /healthz` | — | Health check, always returns `200 ok` |
+
+## Bucket mapping (red vs yellow)
+
+The recordings chart splits failed (unreplayable) test cases into two buckets based on the backend's `classifyHighRiskFailure` verdict. The verdict depends on what happened to the app's **outgoing calls** during replay, not just the response diff:
+
+| Endpoint | Outgoing calls at replay | Backend verdict (`assessmentReasons[0]`) | Chart bucket |
+|---|---|---|---|
+| `GET /api/enrich` | 1 matched, 0 unmatched | `keploy found matching mocks, please check your api behavior…` | 🔴 **Likely app behavior change** |
+| `GET /api/config` | 2 matched, 3 unmatched | `unrecognized outgoing call` | 🟡 Keploy couldn't reproduce |
+| `GET /api/user` | none | `api behavior flaky` (no matched call to prove faithful replay) | 🟡 Keploy couldn't reproduce |
+| `GET /api/status` | none | `api behavior flaky` | 🟡 Keploy couldn't reproduce |
+| `GET /api/product` | none | `api behavior flaky` | 🟡 Keploy couldn't reproduce |
+| `GET /api/header-change` | none | `api behavior flaky` | 🟡 Keploy couldn't reproduce |
+| `GET /api/counter` | none | `LOW_RISK_NO_NOISE` (not a high-risk verdict) | 🟡 Keploy couldn't reproduce |
+
+**Why only `/api/enrich` is red:** the red bucket requires *positive evidence* that the inputs were reproduced faithfully — i.e. at least one outgoing call matched a mock and none went unmatched — yet the app's own response still diverged. `/api/enrich` keeps its upstream `GET /users?id=1` identical across v1/v2 (so the mock matches) and changes only its own output. Every other endpoint either makes no outgoing call (can't prove faithful replay → flaky → yellow) or has an unmatched call (`/api/config` → yellow).
 
 ### `/api/config` — Outgoing calls detail
 
@@ -99,6 +114,7 @@ curl http://localhost:8080/api/report
 curl http://localhost:8080/api/counter
 curl http://localhost:8080/api/config
 curl http://localhost:8080/api/header-change
+curl http://localhost:8080/api/enrich
 ```
 
 ### Option 3: From inside the cluster
@@ -112,6 +128,7 @@ curl -s http://rejection-testapp:8080/api/report && echo
 curl -s http://rejection-testapp:8080/api/counter && echo
 curl -s http://rejection-testapp:8080/api/config && echo
 curl -s http://rejection-testapp:8080/api/header-change && echo
+curl -s http://rejection-testapp:8080/api/enrich && echo
 '
 ```
 
@@ -144,6 +161,7 @@ Click **"Show Unreplayable"** on the recordings page. You should see unreplayabl
 | `/api/report` | Currently passes — keploy auto-suppresses HTML body differences |
 | `/api/counter` | Dynamic response — root-level value change |
 | `/api/config` | Outgoing calls: 2 matched + 3 unmatched with View Mock / View Closest buttons |
+| `/api/enrich` | 🔴 **Likely app behavior change** — upstream `GET /users?id=1` matched its mock, but the app dropped `email` from its own response |
 
 ### Expected UI for `/api/config`
 

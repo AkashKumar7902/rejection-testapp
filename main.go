@@ -28,6 +28,7 @@ func main() {
 	mux.HandleFunc("/api/counter", handleCounter)
 	mux.HandleFunc("/api/config", handleConfig)
 	mux.HandleFunc("/api/header-change", handleHeaderChange)
+	mux.HandleFunc("/api/enrich", handleEnrich)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, "ok")
@@ -201,7 +202,6 @@ func handleConfig(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(result)
 }
 
-
 // --- 7. HIGH_RISK: Content-Type header change ---
 // v1: application/json response
 // v2: text/plain response (HEADER_CHANGED on Content-Type -> HIGH risk)
@@ -214,4 +214,49 @@ func handleHeaderChange(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"format": "json"})
+}
+
+// --- 8. HIGH_RISK + MATCHING MOCKS -> RED bucket ("Likely app behavior change") ---
+// This is the one scenario the other endpoints don't cover: a failure where the
+// inputs were reproduced faithfully but the app's own response changed.
+//
+// The outgoing GET to dep-service is IDENTICAL in v1 and v2, so the recorded
+// mock matches at replay (MatchedCalls > 0, zero UnmatchedCalls, no Generic
+// mock, app answered). The app's OWN logic then diverges in v2 by dropping the
+// `email` field (a HIGH_RISK schema break). Because every outgoing call matched
+// yet the test still fails, classifyHighRiskFailure returns
+// "keploy found matching mocks, please check your api behavior on this request"
+// -> the recordings chart paints this RED. Contrast with /api/user (same diff,
+// but no outgoing call -> FlakyAPIBehavior -> YELLOW) and /api/config
+// (unmatched outgoing call -> UnrecognizedCall -> YELLOW).
+func handleEnrich(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	client := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{DisableKeepAlives: true},
+	}
+
+	// Identical request in v1 and v2 -> matches the recorded mock at replay.
+	upstream := map[string]interface{}{}
+	if resp, err := client.Get("http://dep-service:8080/users?id=1"); err == nil {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		_ = json.Unmarshal(body, &upstream)
+	}
+
+	out := map[string]interface{}{
+		"id":    1,
+		"name":  upstream["name"],
+		"email": "alice@test.com",
+		"tier":  "gold",
+	}
+
+	if version == "v2" {
+		// App behavior change ONLY — the upstream call above was unchanged and
+		// served from its mock. Dropping a field is a HIGH_RISK schema break.
+		delete(out, "email")
+	}
+
+	json.NewEncoder(w).Encode(out)
 }
