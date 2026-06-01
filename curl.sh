@@ -1,10 +1,10 @@
 #!/bin/bash
-# Send requests to all 7 endpoints of the rejection-testapp.
+# Send requests to all 8 endpoints of the rejection-testapp.
 # Usage:
 #   ./curl.sh                    # uses localhost:8080 (port-forward)
 #   ./curl.sh http://myhost:9090 # uses custom base URL
 
-BASE_URL="${1:-http://localhost:8080}"
+BASE_URL="${1:-http://localhost:8000}"
 
 echo "Sending requests to $BASE_URL ..."
 echo
@@ -17,6 +17,7 @@ endpoints=(
   "/api/counter"
   "/api/config"
   "/api/header-change"
+  "/api/enrich"
 )
 
 for ep in "${endpoints[@]}"; do
@@ -26,4 +27,4 @@ for ep in "${endpoints[@]}"; do
   echo
 done
 
-echo "Done. All 7 endpoints hit."
+echo "Done. All 8 endpoints hit."
